@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show exit;
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -494,6 +495,12 @@ class _DesktopTabState extends State<DesktopTab>
         );
       } else {
         await mainWindowClose();
+        // Deniz Destek customer build: closing the window ends all access.
+        if (isWindows &&
+            tabType == DesktopTabType.main &&
+            bind.isIncomingOnly()) {
+          exit(0);
+        }
       }
     } else {
       // it's safe to hide the subwindow

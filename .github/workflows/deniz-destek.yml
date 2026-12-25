@@ -1,0 +1,186 @@
+name: Deniz Destek
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [deniz-destek]
+    paths-ignore: ["docs/**", "**.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deniz-destek
+  cancel-in-progress: true
+
+env:
+  SCITER_RUST_VERSION: "1.75"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  bridge:
+    uses: ./.github/workflows/bridge.yml
+
+  windows:
+    needs: bridge
+    name: ${{ matrix.title }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { role: musteri, exe: DenizDestek, title: "Deniz Destek" }
+          - { role: ana, exe: DenizDestekAna, title: "Deniz Destek Ana" }
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Apply branding
+        shell: bash
+        run: |
+          d=deniz/${{ matrix.role }}
+          cp $d/icon.ico res/icon.ico
+          cp $d/icon.ico flutter/windows/runner/resources/app_icon.ico
+          cp $d/tray-icon.ico res/tray-icon.ico
+          cp $d/icon.png res/icon.png
+          cp $d/icon.png flutter/assets/icon.png
+          cp deniz/logo.png flutter/assets/logo.png
+          # The copyright line stays: this is still RustDesk's code.
+          sed -i \
+            -e 's/"Purslane Tech Pte. Ltd." "\\0"/"Deniz Kirtasiye" "\\0"/' \
+            -e 's/"RustDesk Remote Desktop"/"${{ matrix.title }}"/' \
+            -e 's/"RustDesk" "\\0"/"${{ matrix.title }}" "\\0"/' \
+            -e 's/"rustdesk.exe"/"${{ matrix.exe }}.exe"/' \
+            flutter/windows/runner/Runner.rc
+          grep VALUE flutter/windows/runner/Runner.rc
+          grep -q '"FileDescription", "${{ matrix.title }}"' flutter/windows/runner/Runner.rc
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install flutter
+        id: flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225  # v2.12.0; https://github.com/subosito/flutter-action/issues/277
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          # The `main` release is re-uploaded in place: a new engine needs its hash here.
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        # x64 stays on Flutter 3.24.5, which needs the dropdown filter patch.
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.FLUTTER_VERSION}} ]]; then
+            git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - name: Get Flutter packages (lockfile enforced)
+        # `flutter pub get`, not `flutter packages pub get`: that one only forwards to `dart pub`.
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet x64-windows-static \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-x64-windows-static-rel-out.log" || true
+        shell: bash
+
+      - name: Save vcpkg binary cache
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: x86_64-pc-windows-msvc
+
+      - name: Build
+        env:
+          DENIZ_ROLE: ${{ matrix.role }}
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          mv ./flutter/build/windows/x64/runner/Release ./paket
+          mv ./paket/rustdesk.exe ./paket/${{ matrix.exe }}.exe
+          Copy-Item LICENCE ./paket/LICENCE.txt
+
+      - name: Copy version resource
+        shell: bash
+        run: |
+          r=$(find flutter/build -name Runner.res | head -1)
+          [ -n "$r" ] && cp "$r" libs/portable/Runner.res || true
+
+      - name: Pack into one file
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../paket/ -o . -e ../../paket/${{ matrix.exe }}.exe
+          popd
+          mkdir cikti
+          mv target/release/rustdesk-portable-packer.exe cikti/${{ matrix.exe }}.exe
+          sha256sum cikti/*.exe
+
+      - name: Upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.exe }}
+          path: cikti
+          if-no-files-found: error

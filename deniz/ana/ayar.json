@@ -1,0 +1,14 @@
+{
+  "app-name": "Deniz Destek Ana",
+  "conn-type": "outgoing",
+  "disable-installation": "Y",
+  "disable-account": "Y",
+  "disable-ab": "Y",
+  "default-settings": { "lang": "tr" },
+  "override-settings": {
+    "theme": "light",
+    "enable-check-update": "N",
+    "enable-lan-discovery": "N",
+    "hide-toolbar-switch-sides": "Y"
+  }
+}

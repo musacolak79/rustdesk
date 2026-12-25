@@ -92,6 +92,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       buildTip(context),
       if (!isOutgoingOnly) buildIDBoard(context),
       if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (isIncomingOnly)
+        const Text(
+          'Destek hattı: 0312 442 58 60',
+          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ).marginOnly(top: 4),
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -220,7 +225,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                   ?.color
                                   ?.withOpacity(0.5)),
                         ).marginOnly(top: 5),
-                        buildPopupMenu(context)
+                        if (!bind.isDisableSettings()) buildPopupMenu(context)
                       ],
                     ),
                   ),

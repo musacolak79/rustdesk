@@ -401,6 +401,9 @@ pub struct Connection<'a> {
     unauthorized_id: Option<UnauthorizedID>,
     require_2fa: Option<totp_rs::TOTP>,
     awaiting_2fa: bool,
+    // Deniz Destek customer build: a session needs both of these.
+    deniz_password_ok: bool,
+    deniz_accepted: bool,
     trusted_device: Option<crate::trusted_devices::host::Attempt>,
     keyboard: bool,
     clipboard: bool,
@@ -626,6 +629,8 @@ impl Connection<'_> {
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,
+            deniz_password_ok: false,
+            deniz_accepted: false,
             trusted_device: None,
             // Defer display enumeration until login succeeds. Monitor login replaces this
             // with the primary index returned with the refreshed display snapshot.
@@ -811,6 +816,13 @@ impl Connection<'_> {
                 Some(data) = rx_from_cm.recv() => {
                     match data {
                         ipc::Data::Authorize => {
+                            if crate::deniz::is_customer() {
+                                if !conn.deniz_password_ok {
+                                    log::warn!("Ignored accept without a valid one-time password");
+                                    continue;
+                                }
+                                conn.deniz_accepted = true;
+                            }
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.trusted_device = None;
                             conn.require_2fa.take();
@@ -1948,6 +1960,16 @@ impl Connection<'_> {
         if self.authorized {
             return true;
         }
+        // Every way in passes here, so this is where a customer's click is required. Callers
+        // have checked the password; they then show the accept window with `authorized` false.
+        if crate::deniz::is_customer() && !self.deniz_accepted {
+            self.deniz_password_ok = true;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            self.try_start_cm_ipc();
+            self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                .await;
+            return true;
+        }
         if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {
             self.require_2fa.as_ref().map(|totp| {
                 let bot = crate::auth_2fa::TelegramBot::get();
@@ -2499,6 +2521,10 @@ impl Connection<'_> {
     }
 
     fn try_start_cm(&mut self, peer_id: String, name: String, authorized: bool) {
+        // Someone who only knows the ID must not be able to pop up an accept window.
+        if crate::deniz::is_customer() && !self.deniz_password_ok {
+            return;
+        }
         self.send_to_cm(ipc::Data::Login {
             id: self.inner.id(),
             is_file_transfer: self.file_transfer.is_some(),
@@ -3056,6 +3082,7 @@ impl Connection<'_> {
             self.awaiting_2fa = false;
             self.trusted_device = None;
             if !self.authorized {
+                self.deniz_password_ok = false;
                 self.require_2fa = crate::auth_2fa::get_2fa(None);
             }
             self.handle_login_request_without_validation(&lr).await;
@@ -3157,7 +3184,9 @@ impl Connection<'_> {
             }
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            if !should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
+            if !crate::deniz::is_customer()
+                && !should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username)
+            {
                 self.try_start_cm_ipc();
             }
 
